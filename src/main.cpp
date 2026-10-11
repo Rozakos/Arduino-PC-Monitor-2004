@@ -23,6 +23,12 @@
  * 168P DIET: no printf/scanf (hand-rolled parse + format), no debug
  *   output, line parsed in place. Keeps flash + RAM within 168P limits.
  *
+ * MIXED SCREENS: the PC app sends LCD2004=<decimal addresses> for the
+ *   screens the user marked 20x4. When that field is present, every
+ *   screen NOT listed is driven as a 16x2: one metric per page (label row +
+ *   bar), rotating through its pages. Without the field all screens are
+ *   20x4, as before.
+ *
  * GPU label logic:
  *   IF temp has decimals -> Usage% + decimal temp (e.g. 50.5C)
  *   ELSE                 -> Usage% + integer temp (e.g. 50C)
@@ -39,6 +45,7 @@
 // ── Display size ──────────────────────────────────────────────────────────────
 #define COLS       20
 #define ROWS        4
+#define SMALL_COLS 16   // a 16x2 on a mixed setup
 
 // ── Page IDs ──────────────────────────────────────────────────────────────────
 #define PG_CPU  0
@@ -59,8 +66,6 @@
 #define DEFAULT_PAGE_MASK     0x0F
 
 // ── Bar widths ────────────────────────────────────────────────────────────────
-#define BAR_FULL   COLS
-#define BAR_HALF  (COLS / 2)
 
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -69,6 +74,7 @@
 LiquidCrystal_I2C* lcds[MAX_LCDS];
 uint8_t  lcdAddrs[MAX_LCDS];
 uint8_t  numLcds = 0;
+uint8_t  lcdSmall = 0;                  // bit i set = screen i is a 16x2
 
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -86,9 +92,14 @@ uint32_t pageInterval = DEFAULT_PAGE_INTERVAL;
 // ════════════════════════════════════════════════════════════════════════════
 //  SERIAL BUFFER
 // ════════════════════════════════════════════════════════════════════════════
-char     rxLine[140];
-uint8_t  rxLen     = 0;
-bool     lineReady = false;
+// 176: a busy PC's frame (6-digit DL/UL, 5-digit RAM/VRAM, PGORD) is ~151
+// chars, ~171 with LCD2004 for four screens. 140 silently dropped those.
+// Paid for by -DTWI_BUFFER_LENGTH=8 in platformio.ini (the LCDs only ever
+// send one byte per I2C transaction), so static RAM still went down.
+char     rxLine[176];
+uint8_t  rxLen      = 0;
+bool     lineReady  = false;
+bool     rxOverflow = false;   // line too long: discard it up to the newline
 
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -424,6 +435,8 @@ void composeRow(char* row, const char* left, const char* mid,
 //  BLOCK RENDERER — one metric = label row (top) + bar row (top+1)
 // ════════════════════════════════════════════════════════════════════════════
 
+inline bool isSmall(uint8_t lcdIdx) { return lcdSmall & (1 << lcdIdx); }
+
 void clearRows(LiquidCrystal_I2C* lcd, uint8_t startRow, uint8_t count) {
   for (uint8_t r = 0; r < count; r++) {
     lcd->setCursor(0, startRow + r);
@@ -431,8 +444,10 @@ void clearRows(LiquidCrystal_I2C* lcd, uint8_t startRow, uint8_t count) {
   }
 }
 
-void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId) {
+// One metric: label row at `top`, bar on the row below; `cols` = 20 or 16.
+void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId, uint8_t cols) {
   char row[COLS + 1];
+  const uint8_t barFull = cols, barHalf = cols / 2;
 
   switch (pageId) {
 
@@ -441,9 +456,9 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId) {
       char* p = left; *p++='C'; *p++='P'; *p++='U'; *p++=' '; *p='\0';
       fmtPct4(left + 4, cpu10);
       fmtTempDec(tmp, temp10);
-      composeRow(row, left, "", tmp, COLS);
+      composeRow(row, left, "", tmp, cols);
       lcd->setCursor(0, top); lcd->print(row);
-      drawSmoothBar(lcd, top + 1, 0, BAR_FULL, cpu10);
+      drawSmoothBar(lcd, top + 1, 0, barFull, cpu10);
       break;
     }
 
@@ -460,9 +475,9 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId) {
       if (vramTotalMB > 0) fmtVramRatio(vram, vramMB, vramTotalMB);
       else                 vram[0] = '\0';
 
-      composeRow(row, left, vram, tmp, COLS);
+      composeRow(row, left, vram, tmp, cols);
       lcd->setCursor(0, top); lcd->print(row);
-      drawSmoothBar(lcd, top + 1, 0, BAR_FULL, gpu10);
+      drawSmoothBar(lcd, top + 1, 0, barFull, gpu10);
       break;
     }
 
@@ -471,9 +486,9 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId) {
       left[0]='R'; left[1]='A'; left[2]='M'; left[3]=' ';
       fmtPct4(left + 4, ram10);
       fmtMemRatio(mem, ramMB, ramTotalMB);
-      composeRow(row, left, "", mem, COLS);
+      composeRow(row, left, "", mem, cols);
       lcd->setCursor(0, top); lcd->print(row);
-      drawSmoothBar(lcd, top + 1, 0, BAR_FULL, ram10);
+      drawSmoothBar(lcd, top + 1, 0, barFull, ram10);
       break;
     }
 
@@ -481,10 +496,10 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId) {
       char left[8], right[8];
       left[0]='D'; left[1]='L';  fmtSpeed5(left + 2, dlKB);
       right[0]='U'; right[1]='L'; fmtSpeed5(right + 2, ulKB);
-      composeRow(row, left, "", right, COLS);
+      composeRow(row, left, "", right, cols);
       lcd->setCursor(0, top); lcd->print(row);
-      drawSmoothBar(lcd, top + 1, 0,        BAR_HALF, kbToPermille(dlKB));
-      drawSmoothBar(lcd, top + 1, BAR_HALF, BAR_HALF, kbToPermille(ulKB));
+      drawSmoothBar(lcd, top + 1, 0,        barHalf, kbToPermille(dlKB));
+      drawSmoothBar(lcd, top + 1, barHalf, barHalf, kbToPermille(ulKB));
       break;
     }
   }
@@ -500,12 +515,17 @@ void showView(uint8_t lcdIdx) {
   uint8_t cnt = lcdPageCount[lcdIdx];
   if (!cnt) return;
 
+  if (isSmall(lcdIdx)) {               // 16x2: one page at a time
+    renderBlock(lcd, 0, lcdPages[lcdIdx][lcdViewIndex[lcdIdx] % cnt], SMALL_COLS);
+    return;
+  }
+
   uint8_t views  = (cnt + 1) / 2;
   uint8_t v      = lcdViewIndex[lcdIdx] % views;
   uint8_t topIdx = v * 2;
 
-  renderBlock(lcd, 0, lcdPages[lcdIdx][topIdx]);
-  if (topIdx + 1 < cnt) renderBlock(lcd, 2, lcdPages[lcdIdx][topIdx + 1]);
+  renderBlock(lcd, 0, lcdPages[lcdIdx][topIdx], COLS);
+  if (topIdx + 1 < cnt) renderBlock(lcd, 2, lcdPages[lcdIdx][topIdx + 1], COLS);
   else                  clearRows(lcd, 2, 2);
 }
 
@@ -514,7 +534,13 @@ void showView(uint8_t lcdIdx) {
 //  WAITING SCREEN
 // ════════════════════════════════════════════════════════════════════════════
 
-void showWaiting(LiquidCrystal_I2C* lcd) {
+void showWaiting(uint8_t lcdIdx) {
+  LiquidCrystal_I2C* lcd = lcds[lcdIdx];
+  if (isSmall(lcdIdx)) {
+    lcd->setCursor(0,0); lcd->print(F("  Waiting PC... "));
+    lcd->setCursor(0,1); lcd->print(F("                "));
+    return;
+  }
   lcd->setCursor(0,0); lcd->print(F("                    "));
   lcd->setCursor(0,1); lcd->print(F("   Waiting for PC   "));
   lcd->setCursor(0,2); lcd->print(F("        ...         "));
@@ -529,14 +555,14 @@ void showWaiting(LiquidCrystal_I2C* lcd) {
 void refreshAll() {
   for (uint8_t i = 0; i < numLcds; i++) {
     if (!lcdPageCount[i]) continue;
-    if (!gotData) showWaiting(lcds[i]);
+    if (!gotData) showWaiting(i);
     else          showView(i);
   }
 }
 
 void rotatePages() {
   for (uint8_t i = 0; i < numLcds; i++) {
-    uint8_t views = (lcdPageCount[i] + 1) / 2;
+    uint8_t views = isSmall(i) ? lcdPageCount[i] : (lcdPageCount[i] + 1) / 2;
     if (views < 2) continue;
     lcdViewIndex[i] = (lcdViewIndex[i] + 1) % views;
     if (gotData) showView(i);
@@ -559,7 +585,7 @@ void setup() {
   rebuildEnabledPages(DEFAULT_PAGE_MASK);
 
   for (uint8_t i = 0; i < numLcds; i++)
-    if (lcdPageCount[i]) showWaiting(lcds[i]);
+    if (lcdPageCount[i]) showWaiting(i);
 
   Serial.println(F("READY"));
   lastPageFlip = millis();
@@ -585,11 +611,16 @@ void loop() {
   while (Serial.available()) {
     char c = (char)Serial.read();
     if (c == '\n') {
+      if (rxOverflow) {                // tail of an over-long line: drop it all
+        rxOverflow = false; rxLen = 0;
+        Serial.println(F("ERR"));
+        continue;
+      }
       if (rxLen > 0 && rxLine[rxLen-1] == '\r') rxLen--;
       rxLine[rxLen] = '\0'; lineReady = true; break;
-    } else {
+    } else if (!rxOverflow) {
       if (rxLen < sizeof(rxLine)-1) rxLine[rxLen++] = c;
-      else rxLen = 0;
+      else rxOverflow = true;          // was: rxLen = 0, parsing the tail as a line
     }
   }
 
@@ -606,7 +637,8 @@ void loop() {
       for (uint8_t s = 0; s < 5; s++) *p++ = ' ';
       *p++='S'; *p++='c'; *p++='r'; *p++='e'; *p++='e'; *p++='n'; *p++=' ';
       p = uAppend(p, (unsigned long)(i + 1)); *p = '\0';
-      lcds[i]->setCursor(0, 1); lcds[i]->print(buf);
+      uint8_t row0 = isSmall(i) ? 0 : 1;   // a 16x2 has no rows 2/3
+      lcds[i]->setCursor(0, row0); lcds[i]->print(buf);
       // "     Addr 0xHH"
       p = buf;
       for (uint8_t s = 0; s < 5; s++) *p++ = ' ';
@@ -615,7 +647,7 @@ void loop() {
       *p++ = hi < 10 ? '0' + hi : 'A' + hi - 10;
       *p++ = lo < 10 ? '0' + lo : 'A' + lo - 10;
       *p = '\0';
-      lcds[i]->setCursor(0, 2); lcds[i]->print(buf);
+      lcds[i]->setCursor(0, row0 + 1); lcds[i]->print(buf);
     }
     delay(3000);
     gotData = false;
@@ -643,6 +675,25 @@ void loop() {
 
     long pd = getLong(rxLine, "PDLY", -1);
     if (pd >= 500 && pd <= 60000) pageInterval = (uint32_t)pd;
+
+    // Screen sizes: listed addresses are 20x4, the rest 16x2. No field = all 20x4.
+    uint8_t small = 0;
+    const char* big = findField(rxLine, "LCD2004");
+    if (big) {
+      small = (uint8_t)((1 << numLcds) - 1);
+      while (*big >= '0' && *big <= '9') {
+        uint8_t a = 0;
+        while (*big >= '0' && *big <= '9') a = (uint8_t)(a * 10 + (*big++ - '0'));
+        for (uint8_t i = 0; i < numLcds; i++)
+          if (lcdAddrs[i] == a) small &= (uint8_t)~(1 << i);
+        if (*big == ',') big++;
+      }
+    }
+    if (small != lcdSmall) {           // a screen changed size: start it clean
+      for (uint8_t i = 0; i < numLcds; i++)
+        if ((small ^ lcdSmall) & (1 << i)) { lcds[i]->clear(); lcdViewIndex[i] = 0; }
+      lcdSmall = small;
+    }
 
     const char* pgord = findField(rxLine, "PGORD");
     if (pgord) {

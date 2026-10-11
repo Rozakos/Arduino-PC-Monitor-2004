@@ -27,7 +27,7 @@ size report — this is the binding constraint.
 ## Hard constraints (ATmega168P = default target)
 
 - **14336 B flash, 1024 B SRAM.** Build fails the link if either is exceeded.
-- Current usage ≈ 11.3 KB flash / **746 B** static RAM. The remaining RAM is
+- Current usage ≈ 11.7 KB flash / **720 B** static RAM (2026-10-11). The remaining RAM is
   shared by the heap (`new` LCD objects) and the stack, so **static RAM is the
   scarce resource** — be very conservative adding globals/buffers.
 - **The link succeeding is NOT enough.** This firmware once linked fine at
@@ -67,7 +67,8 @@ If you genuinely need more room, the cheapest lever is lowering `MAX_LCDS`.
   custom-char slots, `MAX_LCDS=4`, `MAX_PAGES=4`.
 - **Globals:** LCD registry (`lcds[]`, `lcdAddrs[]`, `numLcds`), page assignment
   (`lcdPages`, `lcdPageCount`, `lcdViewIndex`, `enabledPages`, `pageMask`,
-  `pageInterval`), the stats variables, and the `rxLine[140]` serial buffer.
+  `pageInterval`), the stats variables, and the `rxLine[176]` serial buffer
+  (paid for by `-DTWI_BUFFER_LENGTH=8`, which shrinks three 32-byte TWI buffers).
 - `scanAndInitLcds()` — I²C probe, `new LiquidCrystal_I2C`, register custom
   chars, print `FOUND_LCD=`.
 - **Page distribution:** `distributePages()`, `rebuildEnabledPages(mask)`,
@@ -168,3 +169,21 @@ failing.
 - **Build strategies are a whitelist.** If you edit them in the Jenkins UI, keep
   *both* the tag and branch strategies; configuring only tags silently stops
   `main` building.
+
+### 2026-10-11 — Claude (Opus 5.5, Claude Code)
+
+- **Longer serial line**: `rxLine` 140 -> 176. A busy PC's frame is ~151 chars
+  (6-digit DL/UL, 5-digit RAM/VRAM, PGORD) and ~171 with `LCD2004` for 4 screens;
+  140 silently dropped them, and the old overflow (`rxLen = 0`) then parsed the
+  tail of the line as a new one. Over-long lines are now discarded whole (`ERR`).
+  RAM is paid for by `-DTWI_BUFFER_LENGTH=8` (LiquidCrystal_I2C sends one byte per
+  transaction): static RAM went 746 -> 720 B, still far below the 794 B hang.
+- **Mixed 16x2 / 20x4 screens**: when the frame has `LCD2004=<decimal addrs>`, the
+  listed screens stay 20x4 and the others are driven as 16x2 (one metric per page,
+  rotating; waiting/IDENT screens fit 2 rows). No field = all 20x4, as before. One
+  byte of RAM (`lcdSmall` bitmask). This is what the PC Monitor Serial Sender's
+  per-screen 16x2/20x4 setting sends.
+- Verified: `pio run` for nanoatmega168/328/328new; native build of `src/main.cpp`
+  with stubbed Serial/Wire/LCD feeding real frames (legacy, mixed, 157-char,
+  over-long + recovery, runtime size change). **Not flashed on hardware.**
+

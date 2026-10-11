@@ -11,7 +11,9 @@ protocol, redesigned layout for the larger screen.
 ## Hardware
 
 - **MCU:** Arduino Nano, **ATmega168P** (default) or **ATmega328P**.
-- **Displays:** up to 4× 20×4 HD44780 LCDs on PCF8574 I²C backpacks.
+- **Displays:** up to 4× 20×4 HD44780 LCDs on PCF8574 I²C backpacks. 16×2 screens
+  can be mixed in: mark the 20×4 ones as "20×4" in the PC Monitor app (it sends
+  `LCD2004=`), and the unlisted ones are driven as 16×2, one metric per page.
 - **Wiring:** `A4 = SDA`, `A5 = SCL`, `5V = VCC`, `GND = GND`.
 - Give each backpack a **unique I²C address** via its `A0/A1/A2` jumpers.
   The firmware auto-scans the common address ranges (`0x20–0x27`, `0x38–0x3F`).
@@ -38,6 +40,13 @@ Row 3:  [###################  ]    <- its bar
   `usage% + decimal temp`; otherwise `usage% + integer temp`, with the VRAM
   ratio inserted in the middle when it fits.
 - Bars use segmented custom characters with rounded ends.
+
+### Mixed 16×2 / 20×4
+
+If the frame carries `LCD2004=<decimal I²C addresses>` (e.g. `LCD2004=39` for 0x27),
+those screens use the 20×4 layout above and every other screen is treated as a
+16×2: label row + bar, one metric at a time, rotating at the page delay. Without
+the field every screen is 20×4 (the original behaviour).
 
 ## Pages
 
@@ -76,8 +85,8 @@ The 168P is tight (1 KB SRAM, 14 KB usable flash). Current usage:
 
 | Target | Flash | SRAM (static) |
 |--------|-------|---------------|
-| ATmega168P | ~11.3 KB / 14 KB (79%) | ~746 B / 1024 B (73%) |
-| ATmega328P | ~11.3 KB / 30 KB (37%) | ~746 B / 2048 B (36%) |
+| ATmega168P | ~11.7 KB / 14 KB (82%) | ~720 B / 1024 B (70%) |
+| ATmega328P | ~11.7 KB / 30 KB (38%) | ~720 B / 2048 B (35%) |
 
 The free RAM on the 168P is shared between the heap (LCD objects) and the
 stack. To keep it stable the serial TX buffer is shrunk to 16 B via

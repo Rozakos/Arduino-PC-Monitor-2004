@@ -73,7 +73,7 @@ def main():
             body=json.dumps({
                 "tag_name": args.tag,
                 "name": args.tag,
-                "body": f"Automated build from Jenkins.\n\n`{name}` — {size:,} bytes",
+                "body": f"Automated build from Jenkins.\n\n`{os.path.basename(first)}` — {size:,} bytes",
             }).encode(),
         )
         if status not in (200, 201):

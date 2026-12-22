@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <stdint.h>
 
 /*
  * PC Monitor -- Arduino Nano (ATmega168P / 328P, 2004-only)
@@ -93,25 +94,25 @@ uint32_t pageInterval = DEFAULT_PAGE_INTERVAL;
 //  SERIAL BUFFER
 // ════════════════════════════════════════════════════════════════════════════
 // 176: a busy PC's frame (6-digit DL/UL, 5-digit RAM/VRAM, PGORD) is ~151
-// chars, ~171 with LCD2004 for four screens. 140 silently dropped those.
+// chars; 192 also covers the current four-LCD, large-value sender frame.
 // Paid for by -DTWI_BUFFER_LENGTH=8 in platformio.ini (the LCDs only ever
 // send one byte per I2C transaction), so static RAM still went down.
-char     rxLine[176];
+char     rxLine[192];
 uint8_t  rxLen      = 0;
 bool     lineReady  = false;
 bool     rxOverflow = false;   // line too long: discard it up to the newline
 
 
 // ════════════════════════════════════════════════════════════════════════════
-//  STATS — ramMB/ramTotalMB are unsigned int (0-65535 → up to 64 GB)
+//  STATS — 32-bit values cover the sender's supported ranges
 // ════════════════════════════════════════════════════════════════════════════
 int  cpu10  = 0, ram10  = 0, gpu10  = 0;
-int  dlKB   = 0, ulKB   = 0;
-unsigned int ramMB = 0, ramTotalMB = 0;
-int  vramMB = 0;
-int  vramTotalMB = -1;
+int32_t  dlKB = 0, ulKB = 0;
+uint32_t ramMB = 0, ramTotalMB = 0;
+int32_t  vramMB = 0;
+int32_t  vramTotalMB = -1;
 int  temp10 = -1, gput10 = -1;
-int  linkSpeedMbps = 1000;
+int32_t  linkSpeedMbps = 1000;
 bool gotData = false;
 
 
@@ -202,7 +203,7 @@ void scanAndInitLcds() {
 // ════════════════════════════════════════════════════════════════════════════
 
 void distributePages() {
-  for (uint8_t i = 0; i < MAX_LCDS; i++) { lcdPageCount[i] = 0; lcdViewIndex[i] = 0; }
+  for (uint8_t i = 0; i < MAX_LCDS; i++) { lcdPageCount[i] = 0; }
   if (numLcds == 0 || numEnabled == 0) return;
 
   if (numEnabled <= numLcds) {
@@ -350,7 +351,7 @@ void fmtTempInt(char* b, int t) {
   *p++ = DEG; *p++ = 'C'; *p = '\0';
 }
 
-void fmtMemRatio(char* b, unsigned int used, unsigned int total) {
+void fmtMemRatio(char* b, uint32_t used, uint32_t total) {
   char* p = b;
   if (total >= 1024) {
     p = uAppend(p, used / 1024);
@@ -368,10 +369,11 @@ void fmtMemRatio(char* b, unsigned int used, unsigned int total) {
   *p = '\0';
 }
 
-void fmtVramRatio(char* b, int used, int total) {
+void fmtVramRatio(char* b, int32_t used, int32_t total) {
   char* p = b;
-  int ug = used / 1024;
-  int tg = total / 1024;
+  if (used < 0 || total <= 0) { b[0] = '\0'; return; }
+  int32_t ug = used / 1024;
+  int32_t tg = total / 1024;
   if (tg >= 10) {
     p = uAppend(p, (unsigned long)ug); *p++ = '/';
     p = uAppend(p, (unsigned long)tg); *p++ = 'G';
@@ -387,13 +389,13 @@ void fmtVramRatio(char* b, int used, int total) {
 }
 
 // Network speed, ~5 chars: "1234K" / " 1.2M" / "1234M"
-void fmtSpeed5(char* b, int kb) {
+void fmtSpeed5(char* b, int32_t kb) {
   char* p = b;
   if (kb < 0) kb = 0;
   if (kb >= 10000) {
     p = uAppendW(p, (unsigned long)(kb / 1024), 4); *p++ = 'M';
   } else if (kb >= 1000) {
-    int m = (int)((long)kb * 10 / 1024);
+    int32_t m = kb * 10 / 1024;
     p = uAppend(p, (unsigned long)(m / 10)); *p++ = '.';
     *p++ = '0' + (m % 10); *p++ = 'M';
   } else {
@@ -402,9 +404,12 @@ void fmtSpeed5(char* b, int kb) {
   *p = '\0';
 }
 
-int kbToPermille(int kb) {
+int kbToPermille(int32_t kb) {
   if (linkSpeedMbps <= 0) return 0;
-  return (int)constrain((long)kb*1000L/((long)linkSpeedMbps*125L), 0L, 1000L);
+  int32_t value = kb * 8 / linkSpeedMbps;   // same as kb * 1000 / (Mbps * 125)
+  if (value < 0) return 0;
+  if (value > 1000) return 1000;
+  return (int)value;
 }
 
 // Left-align `left`, right-align `right`, optionally center `mid` in the gap
@@ -463,7 +468,7 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId, uint8_t co
     }
 
     case PG_GPU: {
-      char tmp[10], vram[12], left[10];
+      char tmp[10], vram[24], left[10];
       bool hasDecimal = (gput10 >= 0) && (gput10 % 10 != 0);
 
       left[0]='G'; left[1]='P'; left[2]='U'; left[3]=' ';
@@ -482,7 +487,7 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId, uint8_t co
     }
 
     case PG_RAM: {
-      char mem[16], left[10];
+      char mem[24], left[10];
       left[0]='R'; left[1]='A'; left[2]='M'; left[3]=' ';
       fmtPct4(left + 4, ram10);
       fmtMemRatio(mem, ramMB, ramTotalMB);
@@ -493,7 +498,7 @@ void renderBlock(LiquidCrystal_I2C* lcd, uint8_t top, uint8_t pageId, uint8_t co
     }
 
     case PG_NET: {
-      char left[8], right[8];
+      char left[16], right[16];
       left[0]='D'; left[1]='L';  fmtSpeed5(left + 2, dlKB);
       right[0]='U'; right[1]='L'; fmtSpeed5(right + 2, ulKB);
       composeRow(row, left, "", right, cols);
@@ -553,8 +558,13 @@ void showWaiting(uint8_t lcdIdx) {
 // ════════════════════════════════════════════════════════════════════════════
 
 void refreshAll() {
+  static uint8_t hadPages[MAX_LCDS] = {0};
   for (uint8_t i = 0; i < numLcds; i++) {
-    if (!lcdPageCount[i]) continue;
+    if (!lcdPageCount[i]) {
+      if (hadPages[i]) { lcds[i]->clear(); hadPages[i] = 0; }
+      continue;
+    }
+    hadPages[i] = 1;
     if (!gotData) showWaiting(i);
     else          showView(i);
   }
@@ -661,17 +671,17 @@ void loop() {
     cpu10       = (int)getLong(rxLine, "CPU",  0);
     ram10       = (int)getLong(rxLine, "RAM",  0);
     gpu10       = (int)getLong(rxLine, "GPU",  0);
-    dlKB        = (int)getLong(rxLine, "DL",   0);
-    ulKB        = (int)getLong(rxLine, "UL",   0);
-    ramMB       = (unsigned int)getLong(rxLine, "RAMU",  0);
-    ramTotalMB  = (unsigned int)getLong(rxLine, "RAMT",  0);
-    vramMB      = (int)getLong(rxLine, "VRAM",  0);
-    vramTotalMB = (int)getLong(rxLine, "VRAMT", -1);
+    dlKB        = (int32_t)getLong(rxLine, "DL",   0);
+    ulKB        = (int32_t)getLong(rxLine, "UL",   0);
+    ramMB       = (uint32_t)getLong(rxLine, "RAMU",  0);
+    ramTotalMB  = (uint32_t)getLong(rxLine, "RAMT",  0);
+    vramMB      = (int32_t)getLong(rxLine, "VRAM",  0);
+    vramTotalMB = (int32_t)getLong(rxLine, "VRAMT", -1);
     temp10      = (int)getLong(rxLine, "TEMP", -1);
     gput10      = (int)getLong(rxLine, "GPUT", -1);
 
     long ls = getLong(rxLine, "LSPD", 0);
-    if (ls > 0) linkSpeedMbps = (int)ls;
+    if (ls > 0) linkSpeedMbps = (int32_t)ls;
 
     long pd = getLong(rxLine, "PDLY", -1);
     if (pd >= 500 && pd <= 60000) pageInterval = (uint32_t)pd;

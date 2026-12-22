@@ -119,7 +119,7 @@ fields are ignored.
 | `TEMP` | CPU temperature | °C × 10 (e.g. `525` = 52.5°C; `<0` = unknown) |
 | `GPUT` | GPU temperature | °C × 10 |
 | `LSPD` | link speed (scales NET bars) | Mbps |
-| `PDLY` | page rotation interval | ms (clamped 500–60000) |
+| `PDLY` | page rotation interval | ms (500–60000; out-of-range values are ignored) |
 | `PG` | enabled-pages bitmask | see Pages table |
 | `PGORD` | explicit page order | e.g. `PGORD=0,2,1,3` (overrides `PG`) |
 

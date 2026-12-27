@@ -27,18 +27,22 @@ size report — this is the binding constraint.
 ## Hard constraints (ATmega168P = default target)
 
 - **14336 B flash, 1024 B SRAM.** Build fails the link if either is exceeded.
-- Current usage ≈ 11.7 KB flash / **720 B** static RAM (2026-10-11). The remaining RAM is
-  shared by the heap (`new` LCD objects) and the stack, so **static RAM is the
-  scarce resource** — be very conservative adding globals/buffers.
-- **The link succeeding is NOT enough.** This firmware once linked fine at
-  **794 B** static but **hung during `LiquidCrystal_I2C::init()`** (boot reached
-  `BOOT` but never `FOUND_LCD`/`READY`) — a runtime **stack/heap collision**:
-  with an LCD present, `init()`'s call stack peaked and overran the heap. The
-  fix was freeing ~48 B by shrinking the serial **TX** ring to 16 via
-  `build_flags = -DSERIAL_TX_BUFFER_SIZE=16` in `platformio.ini` (`[env]`).
-  **Symptom to recognise:** boots clean with the LCD *unplugged* (reaches
-  `READY`) but hangs after `BOOT` with it plugged in → you're out of RAM, not
-  broken on the bus. Keep a healthy static-RAM margin (target ≤ ~760 B).
+- Current usage (2026-12-27): 11.0 KB flash, **724 B** static RAM including the LCD
+  objects. Everything else is stack; with four screens about 100 B stay free at its
+  deepest point (measured in the simulation).
+- **The link succeeding is NOT enough.** Run the simulation after every change (below).
+  Until 2026-12-27 the LCD objects came from the heap. avr-libc's `malloc()` keeps 128 B
+  free below the stack, so above roughly 750 B static it returned NULL, the constructor
+  wrote over the CPU registers and the board hung after `BOOT`. That is why the LCD
+  objects have fixed memory (`lcdMem`): do not bring back `new` without a buffer.
+- Every byte of static RAM comes out of those 100 B.
+
+### Simulation
+
+`tests/test_firmware_sim.py` runs the compiled firmware in a simulated Nano (simavr) with
+virtual displays: one to four screens, large values, rotation, mixed sizes, `IDENT`, broken
+input, distance between stack and data. The commands are at the top of the file. It needs
+no board and takes about 20 seconds.
 
 ### Rules that keep it fitting — do not casually break these
 
@@ -67,10 +71,10 @@ If you genuinely need more room, the cheapest lever is lowering `MAX_LCDS`.
   custom-char slots, `MAX_LCDS=4`, `MAX_PAGES=4`.
 - **Globals:** LCD registry (`lcds[]`, `lcdAddrs[]`, `numLcds`), page assignment
   (`lcdPages`, `lcdPageCount`, `lcdViewIndex`, `enabledPages`, `pageMask`,
-  `pageInterval`), the stats variables, and the `rxLine[176]` serial buffer
+  `pageInterval`), the stats variables, and the `rxLine[192]` serial buffer
   (paid for by `-DTWI_BUFFER_LENGTH=8`, which shrinks three 32-byte TWI buffers).
-- `scanAndInitLcds()` — I²C probe, `new LiquidCrystal_I2C`, register custom
-  chars, print `FOUND_LCD=`.
+- `scanAndInitLcds()` — I²C probe, LCD object in `lcdMem`, custom chars from
+  flash (`CHARS`), print `FOUND_LCD=`.
 - **Page distribution:** `distributePages()`, `rebuildEnabledPages(mask)`,
   `applyPageOrder(str)`.
 - **Parser:** `findField()` (boundary-aware key match), `getLong()`.

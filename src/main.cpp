@@ -36,6 +36,7 @@
  *   VRAM ratio is shown in the middle of the label row when it fits.
  */
 
+#include <new.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 
@@ -72,6 +73,9 @@
 // ════════════════════════════════════════════════════════════════════════════
 //  LCD REGISTRY
 // ════════════════════════════════════════════════════════════════════════════
+// Fixed memory, no heap: malloc() keeps 128 bytes below the stack for itself and has
+// nothing left on the 168P. `new` then returned NULL and the boot hung (two or more screens).
+uint8_t  lcdMem[MAX_LCDS][sizeof(LiquidCrystal_I2C)];
 LiquidCrystal_I2C* lcds[MAX_LCDS];
 uint8_t  lcdAddrs[MAX_LCDS];
 uint8_t  numLcds = 0;
@@ -151,44 +155,31 @@ bool probeAddress(uint8_t addr) {
   return (Wire.endTransmission() == 0);
 }
 
+// Slots 1..7: bar cells with rounded ends, degree sign
+const uint8_t CHARS[7][8] PROGMEM = {
+  { 0b01111,0b11111,0b11111,0b11111,0b11111,0b11111,0b01111,0b00000 },  // left, full
+  { 0b01111,0b10000,0b10000,0b10000,0b10000,0b10000,0b01111,0b00000 },  // left, empty
+  { 0b11110,0b11110,0b11110,0b11110,0b11110,0b11110,0b11110,0b00000 },  // middle, full
+  { 0b11110,0b00000,0b00000,0b00000,0b00000,0b00000,0b11110,0b00000 },  // middle, empty
+  { 0b11110,0b11111,0b11111,0b11111,0b11111,0b11111,0b11110,0b00000 },  // right, full
+  { 0b11110,0b00001,0b00001,0b00001,0b00001,0b00001,0b11110,0b00000 },  // right, empty
+  { 0b00110,0b01001,0b01001,0b00110,0b00000,0b00000,0b00000,0b00000 },  // degree sign
+};
+
 void scanAndInitLcds() {
-  // Segmented bar cells: left/mid/right, full/empty (rounded ends).
-  byte cLF[8] = { 0b01111,0b11111,0b11111,0b11111,0b11111,0b11111,0b01111,0b00000 };
-  byte cLE[8] = { 0b01111,0b10000,0b10000,0b10000,0b10000,0b10000,0b01111,0b00000 };
-  byte cMF[8] = { 0b11110,0b11110,0b11110,0b11110,0b11110,0b11110,0b11110,0b00000 };
-  byte cME[8] = { 0b11110,0b00000,0b00000,0b00000,0b00000,0b00000,0b11110,0b00000 };
-  byte cRF[8] = { 0b11110,0b11111,0b11111,0b11111,0b11111,0b11111,0b11110,0b00000 };
-  byte cRE[8] = { 0b11110,0b00001,0b00001,0b00001,0b00001,0b00001,0b11110,0b00000 };
-
-  // Degree symbol (slot 7)
-  byte cDegree[8] = {
-    0b00110,0b01001,0b01001,0b00110,0b00000,0b00000,0b00000,0b00000
-  };
-
-  const uint8_t cand[] = {
-    0x27,0x26,0x25,0x24,0x23,0x22,0x21,0x20,
-    0x3F,0x3E,0x3D,0x3C,0x3B,0x3A,0x39,0x38
-  };
-
   numLcds = 0;
   for (uint8_t i = 0; i < 16 && numLcds < MAX_LCDS; i++) {
-    uint8_t addr = cand[i];
+    uint8_t addr = (i < 8 ? 0x27 : 0x47) - i;      // 0x27..0x20, then 0x3F..0x38
     if (!probeAddress(addr)) continue;
 
     lcdAddrs[numLcds] = addr;
-    lcds[numLcds] = new LiquidCrystal_I2C(addr, COLS, ROWS);
-    if (!lcds[numLcds]) continue;
+    lcds[numLcds] = new (lcdMem[numLcds]) LiquidCrystal_I2C(addr, COLS, ROWS);
 
     lcds[numLcds]->init();
     lcds[numLcds]->backlight();
 
-    lcds[numLcds]->createChar(1, cLF);
-    lcds[numLcds]->createChar(2, cLE);
-    lcds[numLcds]->createChar(3, cMF);
-    lcds[numLcds]->createChar(4, cME);
-    lcds[numLcds]->createChar(5, cRF);
-    lcds[numLcds]->createChar(6, cRE);
-    lcds[numLcds]->createChar(DEG, cDegree);
+    for (uint8_t c = 0; c < 7; c++)                // this overload reads from flash
+      lcds[numLcds]->createChar(c + 1, (const char*)CHARS[c]);
     lcds[numLcds]->clear();
 
     Serial.print(F("FOUND_LCD=0x"));

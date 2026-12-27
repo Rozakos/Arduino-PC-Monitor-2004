@@ -85,20 +85,22 @@ The 168P is tight (1 KB SRAM, 14 KB usable flash). Current usage:
 
 | Target | Flash | SRAM (static) |
 |--------|-------|---------------|
-| ATmega168P | ~11.7 KB / 14 KB (82%) | ~720 B / 1024 B (70%) |
-| ATmega328P | ~11.7 KB / 30 KB (38%) | ~720 B / 2048 B (35%) |
+| ATmega168P | 11.0 KB / 14 KB (77%) | 724 B / 1024 B (71%) |
+| ATmega328P | 11.0 KB / 30 KB (36%) | 724 B / 2048 B (35%) |
 
-The free RAM on the 168P is shared between the heap (LCD objects) and the
-stack. To keep it stable the serial TX buffer is shrunk to 16 B via
-`build_flags` (we only send short status tokens) — see [platformio.ini](platformio.ini).
+The LCD objects are part of these 724 B; the rest is stack. The serial TX buffer is
+shrunk to 16 B via `build_flags` (we only send short status tokens), see
+[platformio.ini](platformio.ini).
 
-> **Troubleshooting — boots but the LCD stays blank, serial shows `BOOT` then
-> nothing (no `READY`):** that's the 168P running out of RAM during LCD init
-> (a stack/heap collision). Tell-tale: unplug the LCD and it reaches `READY`
-> fine. Free SRAM (e.g. keep the TX-buffer flag, lower `MAX_LCDS`, drop a custom
-> char) or move to a 328P. A genuinely *wedged I²C bus* (e.g. after a reset mid-
-> transaction) shows the same blank screen; a full power-cycle of the LCD clears
-> it, and `i2cBusRecover()` + the `Wire` timeout guard against it in firmware.
+> **Troubleshooting: the LCD stays blank and serial shows `BOOT` but no `READY`.**
+> The builds of 2026-12-22 to 2026-12-27 ran out of memory on the 168P and hung or
+> crashed; flash a newer one. If it still happens, the I²C bus may be stuck (for example
+> after a reset in mid-transaction): power-cycle the LCD.
+
+### Testing without a board
+
+`tests/test_firmware_sim.py` runs the compiled firmware in a simulated Nano with up to four
+virtual displays (needs simavr; the commands are at the top of the file).
 
 ## Serial protocol
 
